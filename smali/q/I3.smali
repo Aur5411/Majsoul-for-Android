@@ -188,6 +188,18 @@
 
     iget-object v0, p0, Lq/I3;->b:Lcom/qiuhui/mahjong/WebGameActivity;
 
+    # Entering a hand must restart the recommendation pipeline, but m0 was left
+    # true by the previous hand, so both N() and P() bailed out immediately:
+    # N() returns as soon as it sees m0 set, and P() skips the f0 increment for
+    # the same reason. The per-hand id never advanced, so every later
+    # recommendation request failed the "f0 == current hand" gate in
+    # Lq/s6 and the cat markers silently stopped appearing. It recovered on the
+    # next hand only because a failed probe had cleared m0 in between.
+    # Clearing it here makes both methods do their work on every new hand.
+    const/4 v1, 0x0
+
+    iput-boolean v1, v0, Lcom/qiuhui/mahjong/WebGameActivity;->m0:Z
+
     invoke-virtual {v0}, Lcom/qiuhui/mahjong/WebGameActivity;->N()V
 
     invoke-virtual {v0}, Lcom/qiuhui/mahjong/WebGameActivity;->P()V

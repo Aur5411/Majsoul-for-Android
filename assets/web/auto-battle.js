@@ -20,7 +20,12 @@
   // gift page is settled through "领取" before its "关闭" is used, and leaving
   // the lobby must win over everything else. Indexed by findCandidate().
   var exactLabels = ["返回大厅", "领取", "确认", "确定", "继续", "下一步",
-    "好的", "知道了", "关闭", "返回", "跳过", "稍后", "以后再说", "暂不", "取消"];
+    "好的", "知道了", "关闭", "返回", "跳过", "稍后", "以后再说", "暂不", "取消",
+    // Rank promotion and reward-animation screens often show only a skip or a
+    // close glyph. Without these the navigator had no clickable target and the
+    // page sat frozen.
+    "跳过动画", "跳过演出", "关闭动画", "OK", "Close", "Skip",
+    "确定要继续吗", "点击任意位置继续", "点击任意位置关闭"];
   // Settlement screens plus every post-game overlay that can appear between
   // the last tile and the lobby. The gift and affinity popups are the reason
   // navigation stalled: they own the screen but matched none of these names,
@@ -32,12 +37,18 @@
     "UI_Gift", "UI_GiftDialog", "UI_GiftReceive", "UI_GiftSend",
     "UI_Present", "UI_PresentDialog", "UI_ActivityGift", "UI_Exchange",
     "UI_Favor", "UI_FavorDialog", "UI_Affinity", "UI_FriendFavor",
-    "UI_Relation", "UI_RelationDialog", "UI_FriendDialog"
+    "UI_Relation", "UI_RelationDialog", "UI_FriendDialog",
+    // Rank promotion ("雀力" / dan up) screens. These appear between the last
+    // tile and the lobby and own the whole viewport, so leaving them open
+    // froze the loop on a page with nothing to click.
+    "UI_DanUp", "UI_Danup", "UI_RankUp", "UI_Rankup", "UI_Promote",
+    "UI_Promotion", "UI_DanPromotion", "UI_RankPromotion", "UI_LevelUp",
+    "UI_Levelup", "UI_DanLevelUp", "UI_Upgrade", "UI_RankUpgrade"
   ];
   // Name patterns that mark a full-screen popup. This is the primary
   // detector: a popup class whose name is not in resultRootNames still matches
   // one of these tokens and becomes a valid dismissal target.
-  var overlayNamePattern = /(GameEnd|Win|Score|Reward|Finish|Result|Settlement|Gift|Present|Favor|Affinity|Relation|Exchange|Activity|Event|Popup|Dialog|Modal|Notice|Announce|Message|Confirm|Countdown)/i;
+  var overlayNamePattern = /(GameEnd|Win|Score|Reward|Finish|Result|Settlement|Gift|Present|Favor|Affinity|Relation|Exchange|Activity|Event|Popup|Dialog|Modal|Notice|Announce|Message|Confirm|Countdown|DanUp|Danup|RankUp|Rankup|Promot|LevelUp|Upgrade)/i;
   // Roots that legitimately own the whole screen while the lobby is already
   // usable or a hand is being played. Never treat these as a blocking
   // overlay, otherwise result dismissal would fight the running table.
@@ -258,10 +269,92 @@
     return roots.slice(0, 96);
   }
 
+  /**
+   * Corner close buttons on rank promotion and animation screens carry no
+   * conventional name and often no text either, so name lookups miss them.
+   * They are always a small clickable box in the top-right corner of the
+   * overlay, so locate them by relative geometry: this stays correct across
+   * resolutions and aspect ratios because nothing here is an absolute pixel
+   * count. Only small nodes qualify, which keeps large banner buttons that
+   * happen to sit in the corner from being mistaken for a close control.
+   */
+  function addCornerCloseButton(root, output) {
+    if (!root) return;
+    var hostWidth = Number(root.width) || 0;
+    var hostHeight = Number(root.height) || 0;
+    if (hostWidth <= 0 || hostHeight <= 0) return;
+    var best = null, bestScore = -1;
+    var queue = [{ node: root, depth: 0 }], seen = [];
+    while (queue.length && seen.length < 512) {
+      var item = queue.shift(), node = item.node;
+      if (!node || seen.indexOf(node) >= 0) continue;
+      seen.push(node);
+      if (item.depth > 6) continue;
+      if (canClick(node) && visible(node) && labelOf(node) === "") {
+        var width = Number(node.width) || 0, height = Number(node.height) || 0;
+        // A close glyph is small. Measured on a real rank-up screen: the X is
+        // roughly 1% of the overlay width, so a generous cap is needed only to
+        // reject full-width banners, not because the glyph is large.
+        if (width > 0 && height > 0
+            && width <= hostWidth * 0.25 && height <= hostHeight * 0.25) {
+          var x = Number(node.x) || 0, y = Number(node.y) || 0;
+          // Top strip of the right half. The observed X centre sits at about
+          // 73% of the width and 14% of the height, so the vertical band has to
+          // start at the very top while the horizontal band starts past the
+          // midpoint. Global coordinates are used because a corner control is
+          // usually a direct child of the stage rather than of the panel.
+          var centreX = x + width * 0.5, centreY = y + height * 0.5;
+          if (centreX >= hostWidth * 0.55 && centreY <= hostHeight * 0.35) {
+            // Prefer the node closest to the corner: further right is better,
+            // higher up is better. A plain (hostWidth - x) + y scored the
+            // bottom-most candidate highest, which is the opposite of wanted.
+            var score = centreX - centreY;
+            if (score > bestScore) { bestScore = score; best = node; }
+          }
+        }
+      }
+      childrenOf(node).forEach(function (child) {
+        queue.push({ node: child, depth: item.depth + 1 });
+      });
+    }
+    if (!best) return;
+    if (output.some(function (item) { return item.node === best; })) return;
+    output.push({ node: best, label: "关闭", labelNode: best, allowBlankLabel: true });
+  }
+
+  // Exposed for the offline harness in tools/auto-battle-harness so the corner
+  // geometry can be pinned to a measured screenshot instead of guessed.
+  if (typeof window !== "undefined") {
+    window.__qiuhuiTestFindCornerClose = function (root) {
+      var probe = [];
+      addCornerCloseButton(root, probe);
+      return probe.length ? probe[0].node : null;
+    };
+  }
+
   function addKnownButtons(root, output) {
     if (!root) return;
+    // Close/skip controls are the escape hatch on rank promotion and animation
+    // screens, where the only affordance is a small glyph with no label. The
+    // previous list had no such entry, so those pages produced zero candidates
+    // and the navigator waited out its whole budget on a frozen screen.
+    ["btn_close", "btnClose", "btn_skip", "btnSkip", "btn_cancel",
+      "btn_cancel2", "btn_back2", "btn_abandon", "btn_watch", "btn_cancelButton",
+      "btn_x", "btnX", "btn_cross", "closeBtn", "btn_exit", "btn_dismiss",
+      "btn_giveup", "btn_topClose", "btnTopClose"
+    ].forEach(function (name) {
+      var node = root[name];
+      if (!visible(node) || !canClick(node)) return;
+      if (output.some(function (item) { return item.node === node; })) return;
+      output.push({
+        node: node,
+        label: "关闭",
+        labelNode: node,
+        allowBlankLabel: true
+      });
+    });
     ["btn_confirm", "btn_continue", "btn_ok", "btn_next", "btn_receive",
-      "btn_back", "btn_return", "btn_close"].forEach(function (name) {
+      "btn_back", "btn_return"].forEach(function (name) {
       var node = root[name];
       if (!visible(node) || !canClick(node)) return;
       var label = labelOf(node);
@@ -279,6 +372,9 @@
         allowBlankLabel: !labelOf(node)
       });
     });
+    // Nothing was addressable by name, which is the normal state on a rank
+    // promotion page: fall back to the geometric close box.
+    if (!output.length) addCornerCloseButton(root, output);
   }
 
   function buttonSnapshot(candidate) {
